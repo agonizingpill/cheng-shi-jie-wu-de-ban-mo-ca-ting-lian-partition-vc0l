@@ -1,12 +1,57 @@
-from sqlalchemy import select
-
-from core.queueing import submit, result
-from core.records import get, insert, need, scan, update
+from core.records import get, need, scan, update
 from domain.studio_panels_model import studio_panels
 from domain.floor_readings_model import floor_readings
 from domain.optics_surveys_model import optics_surveys
 from domain.practice_holds_model import practice_holds
 from domain.dance_blocks_model import dance_blocks
+from domain import rescheduling
+
+
+def _snapshot(conn, shift):
+    return {
+        'shift': shift,
+        'panels': scan(conn, studio_panels),
+        'readings': scan(conn, floor_readings),
+        'scans': scan(conn, optics_surveys),
+        'holds': [row for row in scan(conn, practice_holds) if row['shift'] == shift],
+        'classes': [row for row in scan(conn, dance_blocks) if row['shift'] == shift],
+    }
+
+
+def plan_moves(conn, user, data):
+    """只读预排：不写库、不占位，可反复重算。"""
+    return rescheduling.build_plan(_snapshot(conn, data.shift))
+
+
+def apply_moves(conn, user, data):
+    """核对方案凭证后，把方案内的课程一次性切换到新分区。"""
+    # 先按固定顺序锁住分区、签认与本班次课程/围挡，再重算比对凭证：
+    # 确认途中底账有变就退回重算，不会带旧方案继续切换。
+    # 踏点读数一经录入不再改写，只追加，故无需逐行锁定。
+    for row in scan(conn, studio_panels):
+        get(conn, studio_panels, row['code'], lock=True)
+    for row in scan(conn, optics_surveys):
+        get(conn, optics_surveys, row['code'], lock=True)
+    for row in scan(conn, dance_blocks):
+        if row['shift'] == data.shift:
+            get(conn, dance_blocks, row['code'], lock=True)
+    for row in scan(conn, practice_holds):
+        if row['shift'] == data.shift:
+            get(conn, practice_holds, row['code'], lock=True)
+    current = rescheduling.build_plan(_snapshot(conn, data.shift))
+    need(current['token'] == data.token, '方案已过期，围挡、余位或签认有变，请重新推算')
+    need(current['moves'], current['message'] or '当前没有可执行的改派')
+    for row in current['moves']:
+        course = get(conn, dance_blocks, row['code'], lock=True)
+        need(course['state'] != '已开课' and course['live_panel'] == row['from_panel'],
+             '课程状态已改变，请重新推算')
+    for row in current['moves']:
+        update(conn, dance_blocks, row['code'], live_panel=row['to_panel'],
+               move_note=f"同班次围挡合并改派，{row['from_panel']} → {row['to_panel']}",
+               state='已调区')
+    return {'shift': data.shift, 'token': current['token'], 'moved': current['moves'],
+            'saved': current['saved'], 'feel_cost': current['feel_cost'],
+            'message': current['message']}
 
 
 def move_class(conn, user, data):

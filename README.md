@@ -10,7 +10,17 @@
 - 按踏点录入走向测值 `floor_readings`，字段为 `panel`（地板块）、`survey`（走测轮次）、`x_cm`（点位 X cm）、`y_cm`（点位 Y cm）、`slide`（模拟滑步读数）、`capture_key`（轮次点位凭证）、`checked`（已复核）。模型约束位于 `backend/domain/floor_readings_model.py`，规则位于 `floor_readings_service.py`。
 - OPTICS 走向与离群观察 `optics_surveys`，字段为 `panel`（地板块）、`survey`（走测轮次）、`low_points`（单列点位）、`members`（分区点位）、`clusters`（密度簇数）、`noise`（未分组数）、`token`（分析凭证）。模型约束位于 `backend/domain/optics_surveys_model.py`，规则位于 `optics_surveys_service.py`。
 - 停练带与复测解封 `practice_holds`，字段为 `panel`（停练区）、`point`（触发踏点）、`review`（分析簿）、`shift`（课程时段）、`scope_key`（分区时段钥匙）、`reason`（围挡原因）、`status`（围挡状态）、`retest`（复测踏点）。模型约束位于 `backend/domain/practice_holds_model.py`，规则位于 `practice_holds_service.py`。
-- 课程与调区回执 `dance_blocks`，字段为 `course`（课目）、`shift`（开课时段）、`headcount`（参与人数）、`home_panel`（原分区）、`live_panel`（当前分区）、`move_note`（调区原因）、`state`（课程状态）。模型约束位于 `backend/domain/dance_blocks_model.py`，规则位于 `dance_blocks_service.py`。
+- 课程与调区回执 `dance_blocks`，字段为 `course`（课目）、`shift`（开课时段）、`headcount`（参与人数）、`home_panel`（原分区）、`live_panel`（当前分区）、`move_note`（调区原因）、`state`（课程状态）。模型约束位于 `backend/domain/dance_blocks_model.py`，规则位于 `dance_blocks_service.py`；同班次批量改派推算位于 `backend/domain/rescheduling.py`。
+
+### 同班次围挡合并改派
+
+调课页可对一个课程时段做只读预排，把同一时段内当前分区受挡的课一起找去处：
+
+- 同舞室内整班改派；`已开课` 的班不挪，其余班级按当班余位（分区 `people` 扣除本班次已排人数，含已开课与已调区班级）落位。
+- 每个分区用最近签认分析簿里最大密度组的滑步读数中位数作「脚感」；没有密度组的分区跳过，不能作源区也不能作目标区。
+- 目标先最大化保住节数；同样多时，取换区前后脚感差合计最小的组合；再同分按分区编号定序，保证结果可复现。
+- 预排不写库、不占位，可以反复重算。方案带一个快照摘要 `token`。确认（`/dance_blocks/apply-moves`）时重新推算并比对摘要：围挡、余位或签认任一变就退回、拒绝切换并要求重算。
+- 核对通过后，方案内的课程在同一事务里一次性写入新的 `live_panel`，`state` 置为 `已调区`。
 
 ### 一天的业务操作
 
@@ -50,7 +60,7 @@ Compose 运行 Nginx、Python FastAPI、独立 Redis 消费进程、SQL 数据�
 | 按踏点录入走向测值 | `/floor_readings` /floor_readings/record-step，/floor_readings/verify-step | `frontend/src/pages/floor_readings.js` |
 | OPTICS 走向与离群观察 | `/optics_surveys` /optics_surveys/cluster-floor，/optics_surveys/sign-scan | `frontend/src/pages/optics_surveys.js` |
 | 停练带与复测解封 | `/practice_holds` /practice_holds/post-hold，/practice_holds/clear-hold | `frontend/src/pages/practice_holds.js` |
-| 课程与调区回执 | `/dance_blocks` /dance_blocks/move-class，/dance_blocks/open-class | `frontend/src/pages/dance_blocks.js` |
+| 课程与调区回执 | `/dance_blocks` /dance_blocks/move-class，/dance_blocks/open-class，/dance_blocks/plan-moves，/dance_blocks/apply-moves | `frontend/src/pages/dance_blocks.js` |
 
 SQL 实体与约束在 `backend/domain` 下维护。前端使用原生 ES modules。核心算子为 OPTICS。将 x 和 y 除以 55 cm、相对读数除以 .18，实际运行 OPTICS 计算可达距离和簇。独立点位单列，无限可达距离记录为 null。按同批已复核踏点固定顺序运算。
 

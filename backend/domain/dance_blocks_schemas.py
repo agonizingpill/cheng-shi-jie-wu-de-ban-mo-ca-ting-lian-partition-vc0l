@@ -12,3 +12,14 @@ class MoveClass(BaseModel):
 class OpenClass(BaseModel):
     model_config = ConfigDict(extra="forbid")
     course: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+
+
+class PlanMoves(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shift: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+
+
+class ApplyMoves(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shift: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    token: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
